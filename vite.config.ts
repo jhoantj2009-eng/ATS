@@ -5,8 +5,12 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 export default defineConfig(({ command }) => {
   const isGitHubPages = command === 'build' && process.env.GITHUB_ACTIONS === 'true';
-
-  const basePath = isGitHubPages ? '/ATS/' : '/';
+  const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
+  const basePath = isGitHubPages
+    ? repoName
+      ? `/${repoName}/`
+      : '/ATS-/'
+    : '/';
 
   return {
     base: basePath,
@@ -67,6 +71,7 @@ export default defineConfig(({ command }) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,

@@ -1,8 +1,8 @@
-name: Deploy PEYEX to GitHub Pages
+name: Deploy ATS to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -21,25 +21,46 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
       - name: Install dependencies
-        run: bun install
+        run: npm install --no-audit --no-fund
 
-      - name: Build project
-        run: bun run build
+      - name: Build static app for GitHub Pages
+        env:
+          GITHUB_ACTIONS: "true"
+        run: npx vite build
+
+      - name: Prepare clean artifact without symlinks or hard links
+        run: |
+          rm -rf ./public_pages
+          mkdir -p ./public_pages
+
+          cp -rL "./dist/." "./public_pages/"
+          rm -f ./public_pages/server.cjs ./public_pages/server.cjs.map
+          rm -rf ./public_pages/assets/aistudio
+
+          find ./public_pages -type l -delete
+          find ./public_pages -type f -links +1 -exec sh -c 'cp --remove-destination "$1" "$1.tmp" && mv "$1.tmp" "$1"' _ {} \;
+
+          touch ./public_pages/.nojekyll
+          cp ./public_pages/index.html ./public_pages/404.html
+
+          ls -la ./public_pages
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "./dist" # Si la salida del build no es dist, usa ./build o ./ según corresponda
+          path: "./public_pages"
 
   deploy:
     needs: build
-    permissions:
-      pages: write
-      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

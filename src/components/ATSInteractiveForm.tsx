@@ -711,27 +711,6 @@ export const ATSInteractiveForm: React.FC<ATSInteractiveFormProps> = ({
                 <span>Escriba la labor específica para que el sistema analice los riesgos y controles.</span>
               </p>
             )}
-
-            {/* Ejemplos para análisis rápido */}
-            <div className="flex items-center gap-1.5 flex-wrap mt-2.5">
-              <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">Ejemplos rápidos:</span>
-              {[
-                { label: "Luminarias Fachada (12m)", task: "Mantenimiento e instalación de luminarias y reflectores en fachada a 12 metros de altura" },
-                { label: "Pintura a Nivel de Piso", task: "Pintura y resane de muros interiores en oficinas a nivel de piso" },
-                { label: "Cubiertas / Tejas", task: "Cambio y fijación de tejas rotas en cubierta de bodega" },
-                { label: "Tableros Eléctricos", task: "Mantenimiento preventivo e inspección de tableros eléctricos en subestación a nivel de piso" },
-                { label: "Aseo y Desinfección", task: "Aseo general, lavado de pisos y desinfección en bodega a nivel de piso" },
-              ].map((preset, pIdx) => (
-                <button
-                  key={pIdx}
-                  type="button"
-                  onClick={() => triggerSpecificTaskAI(preset.task, undefined, undefined, undefined, true)}
-                  className="text-xs font-semibold bg-white hover:bg-slate-100 border-2 border-slate-300 hover:border-slate-800 text-slate-800 px-3 py-1 rounded-lg transition-all cursor-pointer shadow-2xs"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* VIGENCIA DEL PERMISO */}
