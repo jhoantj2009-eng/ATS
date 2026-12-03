@@ -522,78 +522,156 @@ function generateFallbackATS(
 }
 
 
-// Caché en memoria para entregar resultados instantáneos (<1ms) en tareas idénticas
+// Caché en memoria para entregar resultados instantáneos en consultas idénticas
 const atsFastCache = new Map<string, any>();
 
-async function callSingleGeminiModel(
+const GEMINI_ATS_MODEL = "gemini-4-hydrogen";
+
+const SST_SYSTEM_INSTRUCTION = `Actúa como un ingeniero especialista y profesional en Seguridad y Salud en el Trabajo (SST) con criterio técnico y normativo colombiano (Decreto 1072 de 2015, Resolución 4272 de 2021 para trabajo en alturas, Resolución 5018 de 2019 y RETIE para riesgo eléctrico, Resolución 0491 de 2020 para espacios confinados, y normativa técnica colombiana concordante únicamente cuando aplique a la labor descrita).
+
+Tu tarea es analizar la "descripción de la actividad a realizar" y cualquier dato complementario del formulario para generar un Análisis de Trabajo Seguro (ATS) riguroso, específico y operativo, evitando respuestas genéricas o de relleno.
+
+Antes de concluir los riesgos y controles, analiza internamente la descripción para identificar:
+1. Las etapas o pasos operativos implícitos y explícitos de la tarea.
+2. Las herramientas, máquinas, equipos, materiales o energías involucradas (eléctrica, mecánica, hidráulica, térmica, cinética, neumática, química, gravitacional, etc.).
+3. Las condiciones del entorno y de la superficie de trabajo (altura/desnivel, espacios reducidos o confinados, intemperie, proximidad a partes energizadas, tráfico vehicular o peatonal, etc.).
+4. La coherencia técnica entre cada peligro, su posible consecuencia y las medidas de control siguiendo la jerarquía de controles (ingeniería, administrativos/procedimientos y EPP específico).
+
+Reglas clave:
+- Basa el análisis estrictamente en lo descrito y en sus implicaciones técnicas directas; NO inventes equipos, alturas, energías ni condiciones críticas sin advertirlo explícitamente.
+- Si la descripción es ambigua, incompleta o carece de datos clave para evaluar bien el riesgo, regístralo de forma puntual y accionable en "informacion_faltante_o_ambigua". Si la información suministrada es clara y suficiente, devuelve un arreglo vacío [].
+- Redacta en español claro, directo y técnico, orientado a ejecución segura en campo.
+- Responde únicamente con un objeto JSON válido que cumpla estrictamente con el esquema solicitado.`;
+
+async function callGeminiATSWithRetry(
   ai: GoogleGenAI,
-  model: string,
   prompt: string,
   schemaConfig: any,
-  timeoutMs: number = 8500
+  timeoutMs: number = 55000
 ): Promise<{ data: any; modelUsed: string }> {
-  const generatePromise = (async () => {
-    const response = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: schemaConfig,
-    });
-    const text = response.text;
-    if (!text) {
-      throw new Error(`Respuesta vacía recibida del modelo ${model}`);
-    }
-    return { data: JSON.parse(text), modelUsed: model };
-  })();
+  const maxAttempts = 2;
+  let lastError: any = null;
 
-  const timeoutPromise = new Promise<{ data: any; modelUsed: string }>((_, reject) => {
-    setTimeout(() => reject(new Error(`Timeout tras ${timeoutMs}ms con el modelo ${model}`)), timeoutMs);
-  });
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const generatePromise = (async () => {
+        const response = await ai.models.generateContent({
+          model: GEMINI_ATS_MODEL,
+          contents: prompt,
+          config: schemaConfig,
+        });
+        const text = response.text?.trim();
+        if (!text) {
+          throw new Error(`Respuesta vacía recibida del modelo ${GEMINI_ATS_MODEL}`);
+        }
+        return { data: JSON.parse(text), modelUsed: GEMINI_ATS_MODEL };
+      })();
 
-  return Promise.race([generatePromise, timeoutPromise]);
-}
+      const timeoutPromise = new Promise<{ data: any; modelUsed: string }>((_, reject) => {
+        timerId = setTimeout(() => {
+          const timeoutErr: any = new Error(
+            `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) con ${GEMINI_ATS_MODEL}`
+          );
+          timeoutErr.isTimeout = true;
+          reject(timeoutErr);
+        }, timeoutMs);
+      });
 
-// Generador de ATS con candidateModels: ["gemini-2.5-flash", "gemini-2.0-flash"]
-async function generateATSWithGemini(ai: GoogleGenAI, prompt: string, schemaConfig: any) {
-  const candidateModels = ["gemini-2.5-flash", "gemini-2.0-flash"];
-  try {
-    return await Promise.any(
-      candidateModels.map((m) => callSingleGeminiModel(ai, m, prompt, schemaConfig, 8500))
-    );
-  } catch (parallelErr) {
-    console.warn("[Gemini Fallback] Reintentando candidateModels de forma secuencial...", parallelErr);
-    for (const model of candidateModels) {
-      try {
-        return await callSingleGeminiModel(ai, model, prompt, schemaConfig, 9000);
-      } catch (err) {
-        console.warn(`[Gemini] Error con ${model}:`, err);
+      return await Promise.race([generatePromise, timeoutPromise]);
+    } catch (err: any) {
+      lastError = err;
+      const status = err?.status || err?.code;
+      // No reintentar errores definitivos ni timeouts prolongados
+      if (
+        err?.isTimeout ||
+        status === 400 ||
+        status === 401 ||
+        status === 403 ||
+        status === 404
+      ) {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
+      }
+    } finally {
+      if (timerId) {
+        clearTimeout(timerId);
       }
     }
-    throw parallelErr;
   }
+
+  throw lastError;
 }
 
-// API: Generate ATS with Gemini (Optimizada para velocidad máxima y análisis 100% exacto de la tarea)
+// API: Generate ATS with Gemini (Criterio Técnico SST Colombiano)
 app.post("/api/generate-ats", async (req, res) => {
-  const { tareaGeneral, tipoTrabajo, detalleLabor, altura, personal } = req.body || {};
+  const {
+    tareaGeneral,
+    tipoTrabajo,
+    detalleLabor,
+    altura,
+    lugar,
+    fechaDiligenciamiento,
+    hora,
+    vigenciaPermiso,
+    observaciones,
+    personal,
+  } = req.body || {};
 
-  const cleanTask = (tareaGeneral || "").trim();
+  const cleanTask = typeof tareaGeneral === "string" ? tareaGeneral.trim() : "";
+  if (!cleanTask) {
+    return res.status(400).json({
+      error: "Debe ingresar la descripción de la actividad a realizar para generar el ATS.",
+    });
+  }
+
   const cleanAltura = typeof altura === "string" ? altura.trim() : "";
   const cleanTipo = typeof tipoTrabajo === "string" ? tipoTrabajo.trim() : "";
-  const cacheKey = `ats_exact_${cleanTask.toLowerCase()}__${cleanAltura.toLowerCase()}__${cleanTipo.toLowerCase()}`;
+  const cleanDetalle = typeof detalleLabor === "string" ? detalleLabor.trim() : "";
+  const cleanLugar = typeof lugar === "string" ? lugar.trim() : "";
+  const cleanObservaciones = typeof observaciones === "string" ? observaciones.trim() : "";
+  const cleanFecha = typeof fechaDiligenciamiento === "string" ? fechaDiligenciamiento.trim() : "";
+  const cleanHora = typeof hora === "string" ? hora.trim() : "";
+  const cleanVigencia = typeof vigenciaPermiso === "string" ? vigenciaPermiso.trim() : "";
+
+  const personalSignature = Array.isArray(personal)
+    ? personal.map((p: any) => `${p?.nombre || ""}:${p?.cargo || ""}`).join("|")
+    : "";
+
+  const cacheKey = [
+    "v3_sst_10pasos",
+    cleanTask.toLowerCase(),
+    cleanAltura.toLowerCase(),
+    cleanTipo.toLowerCase(),
+    cleanLugar.toLowerCase(),
+    cleanDetalle.toLowerCase(),
+    cleanObservaciones.toLowerCase(),
+    cleanVigencia.toLowerCase(),
+    personalSignature.toLowerCase(),
+  ].join("__");
+
   if (cleanTask.length > 3 && atsFastCache.has(cacheKey)) {
-    console.log(`[ATS Cache] Respuesta instantánea (<1ms) para: "${cleanTask}"`);
     const cachedData = atsFastCache.get(cacheKey);
-    return res.json({ ...cachedData, source: "gemini-ai", cached: true, model: cachedData.modelUsed || "gemini-fast" });
+    return res.json({
+      ...cachedData,
+      source: "gemini-ai",
+      cached: true,
+      model: cachedData.modelUsed || GEMINI_ATS_MODEL,
+    });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({
+      error:
+        "No está configurada la clave de Gemini en el servidor (GEMINI_API_KEY). Configure la clave en Settings > Secrets.",
+      code: "MISSING_API_KEY",
+    });
   }
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      console.log("No GEMINI_API_KEY detected, using expert safety rules generator.");
-      const fallbackData = generateFallbackATS(cleanTask, tipoTrabajo, detalleLabor, altura, personal);
-      return res.json({ ...fallbackData, source: "sst-rules-engine" });
-    }
-
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -603,85 +681,138 @@ app.post("/api/generate-ats", async (req, res) => {
       },
     });
 
-    const personalListStr = (personal && personal.length > 0)
-      ? personal.map((p: any) => `${p.nombre} (${p.cargo || "Operativo"})`).join(", ")
-      : "Técnico Especialista, Técnico Electricista / Instalador, Ayudante Técnico y Vigía SST, Coordinador / Supervisor SST";
+    const personalListStr =
+      Array.isArray(personal) && personal.length > 0
+        ? personal
+            .map(
+              (p: any) =>
+                `- ${p?.nombre || "Operativo"} (Cargo: ${p?.cargo || "No especificado"}${
+                  p?.arl ? `, ARL: ${p.arl}` : ""
+                })`
+            )
+            .join("\n")
+        : "- No se registraron trabajadores específicos en el formulario (asigna roles operativos coherentes con la labor y advierte si falta conformar cuadrilla/vigía).";
 
-    const prompt = `Actúa como un Analista Especialista Senior en Seguridad y Salud en el Trabajo (SST) en Colombia bajo la Resolución 4272 de 2021 y normas concordantes.
+    const complementaryLines = [
+      `Descripción de la actividad a realizar: "${cleanTask}"`,
+      `Lugar / Ubicación reportada: ${cleanLugar || "NO ESPECIFICADO"}`,
+      `Tipo de trabajo reportado: ${cleanTipo || "NO ESPECIFICADO (deducir estrictamente de la actividad)"}`,
+      `Altura aproximada reportada: ${cleanAltura || "NO ESPECIFICADA (deducir sin inventar; si no implica altura usar 'N/A - Nivel de piso' o advertir si hay ambigüedad)"}`,
+      `Detalle operativo adicional: ${cleanDetalle || "NO ESPECIFICADO"}`,
+      `Fecha / Hora / Vigencia del permiso: ${
+        [cleanFecha, cleanHora, cleanVigencia].filter(Boolean).join(" · ") || "NO ESPECIFICADA"
+      }`,
+      cleanObservaciones ? `Observaciones previas del usuario: ${cleanObservaciones}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
-TAREA EXACTA A ANALIZAR: "${cleanTask}"
-${tipoTrabajo ? `(Tipo sugerido: ${tipoTrabajo})` : ""}
-${altura ? `(Altura sugerida: ${altura})` : ""}
-${detalleLabor ? `(Detalle sugerido: ${detalleLabor})` : ""}
+    const prompt = `DATOS DEL FORMULARIO ATS A ANALIZAR:
+${complementaryLines}
 
-Personal de trabajo disponible para asignar como responsable de cada paso:
+PERSONAL DISPONIBLE EN EL FORMULARIO:
 ${personalListStr}
 
-INSTRUCCIONES ESTRICTAS DE ANÁLISIS:
-1. ANÁLISIS 100% DESDE CERO: Analiza ÚNICA y EXCLUSIVAMENTE la tarea indicada. No utilices plantillas genéricas no relacionadas con la labor exacta.
-2. DEDUCE EL TIPO DE TRABAJO (tipoTrabajo): Clasifica con precisión técnica el trabajo (ej. 'Mantenimiento Eléctrico', 'Trabajo en Alturas', 'Trabajo en Caliente / Soldadura', 'Trabajo a Nivel de Piso / Locativo', 'Aseo y Desinfección', 'Espacios Confinados', 'Mantenimiento Mecánico', etc.).
-3. DEDUCE LA ALTURA APROXIMADA (alturaAproximada):
-   - REGLA CRÍTICA: Si la tarea es a nivel de piso (ej. oficinas, pisos, bodegas a nivel del suelo, talleres en banco de trabajo, aseo terrestre, etc.): DEBES colocar EXACTAMENTE 'N/A - Nivel de piso'. NO inventes alturas ni coloques metros si no existe riesgo de caída de altura.
-   - Si la labor menciona o requiere trabajo en alturas (ej. fachadas, postes, cubiertas, andamios, torres, luminarias elevadas): especifica la altura deducida (ej. "12 MTS", "4.5 MTS", "8 MTS").
-4. DETALLE TÉCNICO OPERATIVO (detalleLabor): Redacta una descripción técnica precisa y profesional de la labor específica, herramientas requeridas y alcance.
-5. OBSERVACIONES SST (observaciones): Redacta observaciones y recomendaciones de seguridad aplicables a la tarea.
-6. MATRIZ DE EXACTAMENTE 10 PASOS SECUENCIALES:
-   - Los 10 pasos deben describir la labor de inicio a fin:
-     1. Socialización de ATS, charla preoperacional y verificación médica.
-     2. Delimitación y señalización del área de trabajo.
-     3. Inspección preoperacional de herramientas, equipos y EPP específicos de la labor.
-     4 al 8. Pasos secuenciales de la ejecución técnica real (riesgos específicos y controles preventivos, protectivos y reactivos).
-     9. Desmovilización segura de herramientas y equipos.
-     10. Orden y aseo (5S), disposición de residuos y firma de cierre formal con el Supervisor SST.
-   - Para cada paso define: 'numero' (1 a 10), 'paso', 'riesgo', 'controles' (con preventivos, protectivos y reactivos) y 'responsable' (nombre de la cuadrilla).
-7. EPP RECOMENDADOS (eppsRecomendados):
-   - Si la labor es a nivel de piso ('N/A - Nivel de piso'), NO incluyas arnés de cuerpo completo, eslingas de detención ni líneas de vida. Solo incluye EPP correspondientes a la labor real (casco, gafas, guantes, botas antideslizantes/dieléctricas, protección respiratoria o auditiva según aplique).
-8. PREPARACIÓN DEL ÁREA (preparacionArea): 9 ítems del 0 al 8 indicando "SI", "NO" o "N.A." acordes a la labor real (los ítems de alturas van en "N.A." si es a nivel de piso).`;
+CRITERIOS OPERATIVOS PARA ESTRUCTURAR LA RESPUESTA:
+1. tipoTrabajo: Clasificación técnica precisa según lo descrito (sin inventar trabajos de alto riesgo no sustentados).
+2. alturaAproximada:
+   - Si la actividad es a nivel de piso o no existe evidencia de trabajo en alturas: coloca EXACTAMENTE "N/A - Nivel de piso".
+   - Si la descripción o el formulario indican altura/desnivel, conserva o deduce con rigor el metraje; si hay indicio de altura (ej. cubierta, poste, fachada) pero sin metraje exacto, indícalo sin inventar una cifra exacta y repórtalo en "informacion_faltante_o_ambigua".
+3. detalleLabor: Descripción técnica concreta del alcance, equipos/herramientas estrictamente inherentes a lo descrito y condiciones relevantes de ejecución.
+4. observaciones: Recomendaciones operativas clave en campo y condiciones de parada/suspensión inmediata (criterio SST colombiano).
+5. informacion_faltante_o_ambigua: Lista concreta de datos clave ausentes o ambiguos en la descripción o en el formulario que impiden precisar mejor la evaluación del riesgo (ej. nivel de tensión eléctrica y estado energizado/desenergizado, altura exacta y punto de anclaje, tipo de herramienta/maquinaria, sustancias químicas y hoja de seguridad, espacio confinado o atmósfera, condiciones climáticas/horario nocturno, interacción con tráfico o terceros). Si todo está suficientemente definido, devuelve [].
+6. pasos: Genera EXACTAMENTE 10 pasos secuenciales, numerados del 1 al 10, reales y operativos para la tarea (desglosando con criterio técnico cada etapa: preparación/verificación preoperacional específica de la labor, delimitación del área, inspección de herramientas/equipos/EPP, aislamiento/control de energías o acceso seguro si aplica, etapas técnicas sucesivas de la ejecución real en campo, verificación/pruebas de calidad y seguridad, desmovilización de equipos y orden, aseo y cierre formal del permiso). Cero relleno ni pasos genéricos copiados: cada uno de los 10 pasos debe corresponder a una acción operativa concreta de esta actividad. Sé directo y conciso (máximo 1 a 2 frases concretas por campo para lectura ágil en campo y en PDF).
+   En cada paso:
+   - paso: Etapa operativa concreta y verificable en campo.
+   - riesgo: Peligro específico + fuente/energía involucrada + consecuencia probable directa.
+   - controles: Jerarquía de controles clara y aplicable: "Ingeniería: ... | Administrativo/Procedimiento: ... | EPP específico: ..." (incluye Ingeniería solo cuando exista un control técnico real aplicable al paso; no inventes controles irreales).
+   - responsable: Nombre real del personal disponible o cargo técnico pertinente.
+7. eppsRecomendados: Lista estrictamente coherente con los riesgos reales de la labor. Si NO hay trabajo en alturas (>= 2 m), NO incluyas arnés, eslingas, mosquetones, anclajes ni líneas de vida. Usa los nombres estándar del formato cuando apliquen (CASCO CON BARBUQUEJO, GAFAS DE SEGURIDAD, GUANTES ANTIDESLIZANTES, PROTECCION AUDITIVA, PROTECCIÓN RESPIRATORIA, BOTAS ANTIDESLIZANTES, ARNÉS DE CUERPO COMPLETO, ESLINGA CON ABSORVEDOR DE IMPACTO, ESLINGA DE POSICIONAMIENTO, MOSQUETON DE CIERRE AUTOMATICO, ANCLAJE PORTATIL (TIEE OF), LINEA DE VIDA PORTATIL, PRETALES, DESCENDEDORES, KIT DE RESCATE, AUTORRETRACTIL, SILLA PARA TRABAJO EN SUSPENSIÓN, ANDAMIOS, ESCALERA EXTENSIBLE, ESCALERA TIJERA) y agrega cualquier EPP técnico específico adicional (ej. GUANTES DIELÉCTRICOS CLASE 0, CARETA DE SOLDADURA, RESPIRADOR MEDIA CARA CON CARTUCHOS VAPORES ORGÁNICOS) solo si la tarea lo exige realmente.
+8. preparacionArea: Evalúa los 9 ítems exactos (itemIndex 0 a 8) con "SI", "NO" o "N.A." según correspondan estrictamente a la labor:
+   - 0: Señalización y delimitación del área de trabajo.
+   - 1: Trabajo en alturas realizado por mínimo dos trabajadores ("N.A." si no hay trabajo en alturas).
+   - 2: Trabajadores certificados vigentes en alturas ("N.A." si no hay trabajo en alturas).
+   - 3: Trabajadores aptos con concepto médico vigente para la labor.
+   - 4: Equipos de protección contra caídas en buenas condiciones ("N.A." si no hay trabajo en alturas).
+   - 5: Elementos de Protección Personal (EPP) en buenas condiciones.
+   - 6: Revisión de accesos al área y requerimientos de rescate/emergencia.
+   - 7: Línea de vida o estructura de anclaje instalada en el lugar ("N.A." si no hay trabajo en alturas).
+   - 8: Consultas y permisos especiales por espacios confinados o trabajo en caliente ("N.A." si no aplica ninguno de los dos).`;
 
     const config = {
-      systemInstruction:
-        "Eres un Analista Especialista en Seguridad y Salud en el Trabajo (SST) en Colombia. Genera matrices ATS técnicas, 100% adaptadas a la tarea exacta del usuario y con respuestas en JSON estructurado válido según el schema.",
+      systemInstruction: SST_SYSTEM_INSTRUCTION,
+      thinkingConfig: {
+        thinkingLevel: ThinkingLevel.LOW,
+      },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
         properties: {
           tipoTrabajo: {
             type: Type.STRING,
-            description: "Tipo de trabajo técnico deducido exclusivamente de la labor.",
+            description: "Clasificación técnica precisa del tipo de trabajo según la actividad descrita.",
           },
           alturaAproximada: {
             type: Type.STRING,
-            description: "Altura de la labor. Si es a nivel de piso DEBE ser 'N/A - Nivel de piso'. Si es en alturas, indicar metraje con unidad (ej. '12 MTS').",
+            description:
+              "Altura aproximada real. Si es a nivel de piso o no implica altura DEBE ser 'N/A - Nivel de piso'. No inventar metros no indicados.",
           },
           detalleLabor: {
             type: Type.STRING,
-            description: "Descripción detallada de la labor técnica deducida de la tarea.",
+            description:
+              "Descripción técnica operativa concreta del alcance, equipos/herramientas inherentes y condiciones de ejecución.",
           },
           observaciones: {
             type: Type.STRING,
-            description: "Observaciones preventivas clave de seguridad para la labor.",
+            description:
+              "Observaciones preventivas clave, criterio normativo colombiano aplicable y condiciones de suspensión inmediata en campo.",
+          },
+          informacion_faltante_o_ambigua: {
+            type: Type.ARRAY,
+            description:
+              "Lista de datos faltantes, ambiguos o críticos no especificados que se requieren confirmar en campo para completar la evaluación de riesgos. Vacío [] si los datos son suficientes.",
+            items: { type: Type.STRING },
           },
           pasos: {
             type: Type.ARRAY,
-            description: "Lista de exactamente 10 pasos lógicos para el ATS",
+            minItems: "10",
+            maxItems: "10",
+            description:
+              "Lista de EXACTAMENTE 10 pasos secuenciales (numerados del 1 al 10), operativos y específicos de la actividad, sin relleno genérico.",
             items: {
               type: Type.OBJECT,
               properties: {
                 numero: { type: Type.INTEGER },
-                paso: { type: Type.STRING, description: "Descripción del procedimiento seguro" },
-                riesgo: { type: Type.STRING, description: "Peligros y riesgos identificados para este paso específico" },
-                controles: { type: Type.STRING, description: "Controles preventivos, protectivos y reactivos" },
-                responsable: { type: Type.STRING, description: "Personal o cargo asignado de la cuadrilla" },
+                paso: {
+                  type: Type.STRING,
+                  description: "Etapa o paso operativo específico y verificable en campo.",
+                },
+                riesgo: {
+                  type: Type.STRING,
+                  description:
+                    "Peligro específico, fuente/energía involucrada y posible consecuencia directa.",
+                },
+                controles: {
+                  type: Type.STRING,
+                  description:
+                    "Medidas de control coherentes siguiendo jerarquía de controles: Ingeniería (si aplica), Administrativo/Procedimiento y EPP específico.",
+                },
+                responsable: {
+                  type: Type.STRING,
+                  description: "Nombre del personal disponible o cargo técnico asignado.",
+                },
               },
               required: ["numero", "paso", "riesgo", "controles", "responsable"],
             },
           },
           eppsRecomendados: {
             type: Type.ARRAY,
+            description: "Lista de EPP estrictamente requeridos por los peligros reales de la tarea.",
             items: { type: Type.STRING },
           },
           preparacionArea: {
             type: Type.ARRAY,
+            description: "Evaluación de los 9 ítems (0 a 8) de verificación previa del área.",
             items: {
               type: Type.OBJECT,
               properties: {
@@ -692,31 +823,65 @@ INSTRUCCIONES ESTRICTAS DE ANÁLISIS:
             },
           },
         },
-        required: ["tipoTrabajo", "alturaAproximada", "detalleLabor", "observaciones", "pasos"],
+        required: [
+          "tipoTrabajo",
+          "alturaAproximada",
+          "detalleLabor",
+          "observaciones",
+          "informacion_faltante_o_ambigua",
+          "pasos",
+          "eppsRecomendados",
+          "preparacionArea",
+        ],
       },
     };
 
-    try {
-      const { data, modelUsed } = await generateATSWithGemini(ai, prompt, config);
-      if (cleanAltura) {
-        data.alturaAproximada = cleanAltura;
-      }
-      if (cleanTipo) {
-        data.tipoTrabajo = cleanTipo;
-      }
-      if (cleanTask.length > 3 && data && data.pasos && data.pasos.length > 0) {
-        atsFastCache.set(cacheKey, { ...data, modelUsed });
-      }
-      return res.json({ ...data, source: "gemini-ai", model: modelUsed });
-    } catch (geminiError: any) {
-      console.warn("Retornando vía Motor Normativo SST de alta velocidad (Res. 4272/2021). Error:", geminiError?.message || geminiError);
-      const fallbackData = generateFallbackATS(cleanTask, tipoTrabajo, detalleLabor, altura, personal);
-      return res.json({ ...fallbackData, source: "sst-rules-engine", peakDemand: true });
+    const { data, modelUsed } = await callGeminiATSWithRetry(ai, prompt, config, 55000);
+
+    if (cleanAltura) {
+      data.alturaAproximada = cleanAltura;
     }
-  } catch (error: any) {
-    console.warn("Notice in ATS generation handler:", error?.message || error);
-    const fallbackData = generateFallbackATS(cleanTask, tipoTrabajo, detalleLabor, altura, personal);
-    return res.json({ ...fallbackData, source: "sst-rules-engine" });
+    if (cleanTipo) {
+      data.tipoTrabajo = cleanTipo;
+    }
+    if (!Array.isArray(data.informacion_faltante_o_ambigua)) {
+      data.informacion_faltante_o_ambigua = [];
+    }
+    if (Array.isArray(data.pasos)) {
+      data.pasos = data.pasos.slice(0, 10).map((p: any, idx: number) => ({
+        ...p,
+        numero: idx + 1,
+      }));
+    }
+
+    if (cleanTask.length > 3 && Array.isArray(data.pasos) && data.pasos.length === 10) {
+      atsFastCache.set(cacheKey, { ...data, modelUsed });
+    }
+
+    return res.json({ ...data, source: "gemini-ai", model: modelUsed });
+  } catch (geminiError: any) {
+    console.error("[/api/generate-ats] Error de Gemini API:", geminiError?.message || geminiError);
+    const status = Number(geminiError?.status || geminiError?.code) || 502;
+    const rawMsg = String(geminiError?.message || "");
+
+    if (status === 400 || status === 401 || status === 403 || rawMsg.includes("API_KEY_INVALID") || rawMsg.includes("PERMISSION_DENIED")) {
+      return res.status(403).json({
+        error:
+          "La clave de Gemini API no es válida o no tiene permisos. Verifique su clave en Settings > Secrets.",
+        code: "API_KEY_ERROR",
+      });
+    }
+    if (status === 429 || rawMsg.includes("RESOURCE_EXHAUSTED")) {
+      return res.status(429).json({
+        error:
+          "Se alcanzó el límite temporal de solicitudes de la API de Gemini. Intente nuevamente en unos segundos o revise su cuota en Settings > Secrets.",
+        code: "RESOURCE_EXHAUSTED",
+      });
+    }
+    return res.status(status >= 400 && status < 600 ? status : 502).json({
+      error: `No se pudo completar el análisis técnico SST con IA: ${rawMsg || "Error de comunicación con el servicio."}`,
+      code: "GEMINI_UPSTREAM_ERROR",
+    });
   }
 });
 

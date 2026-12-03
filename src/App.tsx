@@ -640,57 +640,145 @@ function ATSAppContent() {
         const deducedAltura = explicitHeight || data.alturaAproximada || "N/A - Nivel de piso";
         const deducedDetalle = data.detalleLabor || detailOverride || taskToUse;
         const deducedObservaciones = data.observaciones || currentLatest.observaciones || "";
+        const missingOrAmbiguous: string[] = Array.isArray(data.informacion_faltante_o_ambigua)
+          ? data.informacion_faltante_o_ambigua
+              .map((item: any) => String(item || "").trim())
+              .filter(Boolean)
+          : [];
 
         const isGroundLevel =
           deducedAltura.toLowerCase().includes("n/a") ||
           deducedAltura.toLowerCase().includes("nivel de piso") ||
           deducedAltura.toLowerCase().includes("piso");
 
+        const hasAiEppList = Array.isArray(data.eppsRecomendados) && data.eppsRecomendados.length > 0;
+
         const cleanEpps: Record<string, boolean> = {
-          epp_casco: true,
-          epp_gafas: true,
-          epp_guantes: true,
+          epp_casco: !hasAiEppList,
+          epp_gafas: !hasAiEppList,
+          epp_guantes: !hasAiEppList,
           epp_auditiva: false,
           epp_respiratoria: false,
-          epp_botas: true,
-          epp_arnes: !isGroundLevel,
-          epp_eslinga_absorb: !isGroundLevel,
-          epp_eslinga_posic: !isGroundLevel,
-          epp_mosqueton: !isGroundLevel,
-          epp_anclaje: !isGroundLevel,
-          epp_linea_vida: !isGroundLevel,
+          epp_botas: !hasAiEppList,
+          epp_arnes: !hasAiEppList && !isGroundLevel,
+          epp_eslinga_absorb: !hasAiEppList && !isGroundLevel,
+          epp_eslinga_posic: !hasAiEppList && !isGroundLevel,
+          epp_mosqueton: !hasAiEppList && !isGroundLevel,
+          epp_anclaje: !hasAiEppList && !isGroundLevel,
+          epp_linea_vida: !hasAiEppList && !isGroundLevel,
           epp_pretales: false,
           epp_descendedores: false,
-          epp_rescate: !isGroundLevel,
+          epp_rescate: !hasAiEppList && !isGroundLevel,
           epp_autorretractil: false,
           epp_silla: false,
           epp_andamios: false,
-          epp_escalera_ext: !isGroundLevel,
+          epp_escalera_ext: !hasAiEppList && !isGroundLevel,
           epp_escalera_tijera: false,
           epp_otro: false,
         };
 
-        if (data.eppsRecomendados && Array.isArray(data.eppsRecomendados)) {
+        const extraSpecializedEpps: string[] = [];
+        if (hasAiEppList) {
           data.eppsRecomendados.forEach((eppName: string) => {
-            const clean = eppName.trim().toUpperCase();
-            if (clean.includes("CASCO")) cleanEpps.epp_casco = true;
-            if (clean.includes("GAFAS") || clean.includes("MONOGAFAS") || clean.includes("CARETA")) cleanEpps.epp_gafas = true;
-            if (clean.includes("GUANTE")) cleanEpps.epp_guantes = true;
-            if (clean.includes("BOTA")) cleanEpps.epp_botas = true;
-            if (clean.includes("AUDITIV") || clean.includes("OÍDO") || clean.includes("TAPA")) cleanEpps.epp_auditiva = true;
-            if (clean.includes("RESPIRAT") || clean.includes("MASCAR") || clean.includes("VAPOR")) cleanEpps.epp_respiratoria = true;
-            if (clean.includes("ARNÉS") || clean.includes("ARNES")) cleanEpps.epp_arnes = true;
-            if (clean.includes("ABSORVEDOR") || clean.includes("ABSORBEDOR") || clean.includes("ESLINGA EN Y")) cleanEpps.epp_eslinga_absorb = true;
-            if (clean.includes("POSICIONAMIENTO")) cleanEpps.epp_eslinga_posic = true;
-            if (clean.includes("MOSQUETON") || clean.includes("CONECTOR")) cleanEpps.epp_mosqueton = true;
-            if (clean.includes("LÍNEA DE VIDA") || clean.includes("LINEA DE VIDA")) cleanEpps.epp_linea_vida = true;
-            if (clean.includes("ANCLAJE")) cleanEpps.epp_anclaje = true;
-            if (clean.includes("RESCATE")) cleanEpps.epp_rescate = true;
-            if (clean.includes("ESCALERA EXTENSIBLE") || clean.includes("ESCALERA")) cleanEpps.epp_escalera_ext = true;
-            if (clean.includes("ANDAMIO")) cleanEpps.epp_andamios = true;
-            if (clean.includes("SILLA") || clean.includes("SUSPENSIÓN") || clean.includes("SUSPENSION")) cleanEpps.epp_silla = true;
-            if (clean.includes("AUTORRETRACTIL") || clean.includes("RETRACTIL")) cleanEpps.epp_autorretractil = true;
+            const rawName = String(eppName || "").trim();
+            if (!rawName) return;
+            const clean = rawName.toUpperCase();
+            let matchedStandard = false;
+
+            if (clean.includes("CASCO")) {
+              cleanEpps.epp_casco = true;
+              matchedStandard = true;
+            }
+            if (clean.includes("GAFAS") || clean.includes("MONOGAFAS")) {
+              cleanEpps.epp_gafas = true;
+              matchedStandard = true;
+            }
+            if (clean.includes("GUANTE") && !clean.includes("DIELÉCTRIC") && !clean.includes("DIELECTRIC") && !clean.includes("SOLDAD") && !clean.includes("QUÍMIC") && !clean.includes("QUIMIC") && !clean.includes("NITRILO") && !clean.includes("ANTICORTE")) {
+              cleanEpps.epp_guantes = true;
+              matchedStandard = true;
+            }
+            if (clean.includes("BOTA") && !clean.includes("DIELÉCTRIC") && !clean.includes("DIELECTRIC")) {
+              cleanEpps.epp_botas = true;
+              matchedStandard = true;
+            }
+            if (clean.includes("AUDITIV") || clean.includes("OÍDO") || clean.includes("TAPA")) {
+              cleanEpps.epp_auditiva = true;
+              matchedStandard = true;
+            }
+            if (clean.includes("RESPIRAT") || clean.includes("MASCAR") || clean.includes("VAPOR")) {
+              cleanEpps.epp_respiratoria = true;
+              matchedStandard = true;
+            }
+            if (!isGroundLevel) {
+              if (clean.includes("ARNÉS") || clean.includes("ARNES")) {
+                cleanEpps.epp_arnes = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("ABSORVEDOR") || clean.includes("ABSORBEDOR") || clean.includes("ESLINGA EN Y")) {
+                cleanEpps.epp_eslinga_absorb = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("POSICIONAMIENTO")) {
+                cleanEpps.epp_eslinga_posic = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("MOSQUETON") || clean.includes("MOSQUETÓN") || clean.includes("CONECTOR")) {
+                cleanEpps.epp_mosqueton = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("LÍNEA DE VIDA") || clean.includes("LINEA DE VIDA")) {
+                cleanEpps.epp_linea_vida = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("ANCLAJE")) {
+                cleanEpps.epp_anclaje = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("PRETALES")) {
+                cleanEpps.epp_pretales = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("DESCENDEDOR")) {
+                cleanEpps.epp_descendedores = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("RESCATE")) {
+                cleanEpps.epp_rescate = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("SILLA") || clean.includes("SUSPENSIÓN") || clean.includes("SUSPENSION")) {
+                cleanEpps.epp_silla = true;
+                matchedStandard = true;
+              }
+              if (clean.includes("AUTORRETRACTIL") || clean.includes("AUTORRETRÁCTIL") || clean.includes("RETRACTIL")) {
+                cleanEpps.epp_autorretractil = true;
+                matchedStandard = true;
+              }
+            }
+            if (clean.includes("ANDAMIO")) {
+              cleanEpps.epp_andamios = true;
+              matchedStandard = true;
+            }
+            if (clean.includes("ESCALERA TIJERA")) {
+              cleanEpps.epp_escalera_tijera = true;
+              matchedStandard = true;
+            } else if (clean.includes("ESCALERA EXTENSIBLE") || (clean.includes("ESCALERA") && !isGroundLevel)) {
+              cleanEpps.epp_escalera_ext = true;
+              matchedStandard = true;
+            }
+
+            if (!matchedStandard) {
+              // Marcar el genérico asociado si es guante/bota/careta especializada y conservar el nombre exacto en OTRO(S)
+              if (clean.includes("GUANTE")) cleanEpps.epp_guantes = true;
+              if (clean.includes("BOTA")) cleanEpps.epp_botas = true;
+              if (clean.includes("CARETA")) cleanEpps.epp_gafas = true;
+              extraSpecializedEpps.push(rawName);
+            }
           });
+        }
+
+        if (extraSpecializedEpps.length > 0) {
+          cleanEpps.epp_otro = true;
         }
 
         let updatedATSDataSnapshot: ATSFormData | null = null;
@@ -716,8 +804,13 @@ function ATSAppContent() {
             detalleLabor: deducedDetalle,
             tipoTrabajo: deducedTipo,
             observaciones: deducedObservaciones,
+            informacionFaltanteOAmbigua: missingOrAmbiguous,
             pasos: formattedPasos,
             eppsSeleccionados: cleanEpps,
+            otroEppTexto:
+              extraSpecializedEpps.length > 0
+                ? extraSpecializedEpps.join(", ")
+                : prev.otroEppTexto,
             preparacionArea: updatedArea,
           };
           return updatedATSDataSnapshot;
@@ -731,8 +824,13 @@ function ATSAppContent() {
             detalleLabor: deducedDetalle,
             tipoTrabajo: deducedTipo,
             observaciones: deducedObservaciones,
+            informacionFaltanteOAmbigua: missingOrAmbiguous,
             pasos: formattedPasos,
             eppsSeleccionados: cleanEpps,
+            otroEppTexto:
+              extraSpecializedEpps.length > 0
+                ? extraSpecializedEpps.join(", ")
+                : latestStateRef.current.formData.otroEppTexto,
           };
           const { record } = saveHistoryRecord(
             snapshotToSave,
@@ -777,8 +875,20 @@ function ATSAppContent() {
       return;
     }
 
-    // 2. Con conexión: llamar al backend de IA
+    // 2. Con conexión: enviar descripción + datos complementarios del formulario al especialista SST con IA
     try {
+      const currentSnapshot = latestStateRef.current.formData;
+      const vigenciaPermiso = [
+        currentSnapshot.permisoValidoDesdeFecha
+          ? `Desde ${currentSnapshot.permisoValidoDesdeFecha} ${currentSnapshot.permisoValidoDesdeHora || ""}`.trim()
+          : "",
+        currentSnapshot.permisoValidoHastaFecha
+          ? `Hasta ${currentSnapshot.permisoValidoHastaFecha} ${currentSnapshot.permisoValidoHastaHora || ""}`.trim()
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" — ");
+
       const response = await fetch("/api/generate-ats", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -787,43 +897,57 @@ function ATSAppContent() {
           tipoTrabajo: typeToSend,
           detalleLabor: detailToSend,
           altura: heightToSend,
-          personal: formData.trabajadores,
+          lugar: currentSnapshot.lugar || "",
+          fechaDiligenciamiento: currentSnapshot.fechaDiligenciamiento || "",
+          hora: currentSnapshot.hora || "",
+          vigenciaPermiso,
+          observaciones: currentSnapshot.observaciones || "",
+          personal: currentSnapshot.trabajadores,
         }),
       });
 
+      const data = await response.json().catch(() => ({}));
+
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const apiErrorMessage =
+          data?.error || `No se pudo generar el ATS con IA (HTTP ${response.status}).`;
+        showToast(apiErrorMessage);
+        return;
       }
 
-      const data = await response.json();
-      let label = `¡Matriz de 10 pasos diligenciada exitosamente para: "${taskToUse}"!`;
-      if (data.source === "gemini-ai") {
-        const detail = data.cached ? "instantáneo en memoria <1ms" : `${data.model || "Gemini Flash"} en tiempo récord`;
-        label = `¡Matriz ATS generada 100% personalizada (${detail}) y guardada!`;
-      } else if (data.peakDemand) {
-        label = `¡Matriz generada con Motor SST (Res. 4272/2021) y guardada en Historial!`;
-      }
+      const missingCount = Array.isArray(data.informacion_faltante_o_ambigua)
+        ? data.informacion_faltante_o_ambigua.length
+        : 0;
+      const missingSuffix =
+        missingCount > 0
+          ? ` Se detectaron ${missingCount} punto(s) por aclarar en el formulario.`
+          : "";
+      const label = `¡ATS técnico SST generado específicamente para la actividad y guardado!${missingSuffix}`;
 
       applyATSData(data, label, "synced");
     } catch (error) {
-      console.warn("Fallo de red o servidor al generar con IA, activando respaldo local offline:", error);
-      // Respaldo transparente con motor local para nunca dejar al usuario bloqueado
-      try {
-        const fallbackData = generateOfflineATS(
-          taskToUse,
-          formData.trabajadores,
-          typeToSend,
-          heightToSend,
-          detailToSend
-        );
-        applyATSData(
-          fallbackData,
-          "¡Respaldo SST local activado! Matriz generada bajo Res. 4272/2021 y guardada.",
-          "pending"
-        );
-      } catch (fallbackErr) {
-        console.error("Failed offline fallback:", fallbackErr);
-        showToast("Error al conectar con el asistente. Intente de nuevo.");
+      console.warn("Fallo de red al conectar con /api/generate-ats:", error);
+      // Solo activar motor offline si realmente se perdió la conectividad de red
+      if (!navigator.onLine) {
+        try {
+          const fallbackData = generateOfflineATS(
+            taskToUse,
+            formData.trabajadores,
+            typeToSend,
+            heightToSend,
+            detailToSend
+          );
+          applyATSData(
+            fallbackData,
+            "¡Sin conexión! ATS generado con respaldo SST local y guardado en IndexedDB.",
+            "pending"
+          );
+        } catch (fallbackErr) {
+          console.error("Failed offline fallback:", fallbackErr);
+          showToast("Error al conectar con el asistente. Intente de nuevo.");
+        }
+      } else {
+        showToast("No se pudo conectar con el servidor de análisis SST. Intente nuevamente.");
       }
     } finally {
       setIsGeneratingAI(false);

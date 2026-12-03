@@ -68,6 +68,7 @@ export interface ATSFormData {
   preparacionArea: AreaCheckItem[];
   firmasTrabajadores: Record<string, string>; // workerId -> base64 signature image
   observaciones: string;
+  informacionFaltanteOAmbigua?: string[];
   supervisor: {
     nombre: string;
     cedula: string;

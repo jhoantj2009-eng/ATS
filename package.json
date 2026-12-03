@@ -1,5 +1,5 @@
 {
-  "homepage":"https://jhoantj2009-eng.github.io/ATS-/",
+  "homepage": "https://jhoantj2009-eng.github.io/ATS-/",
   "name": "react-example",
   "private": true,
   "version": "0.0.0",
@@ -13,7 +13,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
+    "@google/genai": "^3.7.0",
     "@tailwindcss/vite": "^4.1.14",
     "@vitejs/plugin-react": "^5.0.4",
     "dotenv": "^17.2.3",

@@ -789,9 +789,6 @@ export const ATSInteractiveForm: React.FC<ATSInteractiveFormProps> = ({
                   <h4 className="text-sm sm:text-base font-extrabold text-slate-900 uppercase tracking-wide">
                     Coordinador / Supervisor SST (Emisor del Permiso)
                   </h4>
-                  <p className="text-xs text-slate-600 font-medium">
-                    Responsable de verificación previa, emisión y cierre (Res. 4272/2021)
-                  </p>
                 </div>
               </div>
 
@@ -1503,6 +1500,41 @@ export const ATSInteractiveForm: React.FC<ATSInteractiveFormProps> = ({
               </span>
             </div>
           </div>
+
+          {/* Información faltante o ambigua detectada por el criterio técnico SST */}
+          {formData.informacionFaltanteOAmbigua && formData.informacionFaltanteOAmbigua.length > 0 && (
+            <div className="p-4 bg-amber-50 border-2 border-amber-300 rounded-2xl space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-950">
+                  <AlertCircle className="w-5 h-5 text-amber-700 shrink-0" />
+                  <h4 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide">
+                    Información faltante o ambigua para validar en campo ({formData.informacionFaltanteOAmbigua.length})
+                  </h4>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection("cabecera")}
+                    className="text-xs font-bold text-amber-950 bg-amber-200/80 hover:bg-amber-200 border border-amber-400 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Completar en Paso 1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateField("informacionFaltanteOAmbigua", [])}
+                    className="text-xs font-semibold text-amber-900 hover:text-amber-950 px-2.5 py-1.5 rounded-lg hover:bg-amber-100 transition-colors cursor-pointer"
+                  >
+                    Marcar verificado
+                  </button>
+                </div>
+              </div>
+              <ul className="list-disc pl-5 space-y-1 text-xs sm:text-sm text-amber-950 font-medium leading-relaxed">
+                {formData.informacionFaltanteOAmbigua.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <div className="space-y-4">
             {formData.pasos.map((paso, index) => (
