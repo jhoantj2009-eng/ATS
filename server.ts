@@ -16,6 +16,18 @@ const PORT = 3000;
 
 app.use(express.json({ limit: "15mb" }));
 
+// Permitir peticiones CORS hacia /api/* cuando un frontend estático (ej. GitHub Pages) apunte a este backend
+app.use("/api", (req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
 const DATA_DIR = path.join(process.cwd(), "data");
 const TEMPLATE_CONFIG_FILE = path.join(DATA_DIR, "company_template.json");
 const USER_STATES_FILE = path.join(DATA_DIR, "user_states.json");

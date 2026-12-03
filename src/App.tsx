@@ -55,6 +55,7 @@ import {
 import { exportToPDF, printDirect } from "./utils/pdfExport";
 import { useNetworkSync } from "./hooks/useNetworkSync";
 import { generateOfflineATS } from "./utils/offlineGenerator";
+import { resolveApiUrl, isLikelyStaticHost } from "./utils/apiBase";
 import {
   FileDown,
   Printer,
@@ -851,45 +852,53 @@ function ATSAppContent() {
       }
     };
 
-    // 1. Si no hay conexión, ejecutar directamente el motor offline local
-    if (!navigator.onLine) {
+    const currentSnapshot = latestStateRef.current.formData;
+    const vigenciaPermiso = [
+      currentSnapshot.permisoValidoDesdeFecha
+        ? `Desde ${currentSnapshot.permisoValidoDesdeFecha} ${currentSnapshot.permisoValidoDesdeHora || ""}`.trim()
+        : "",
+      currentSnapshot.permisoValidoHastaFecha
+        ? `Hasta ${currentSnapshot.permisoValidoHastaFecha} ${currentSnapshot.permisoValidoHastaHora || ""}`.trim()
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" — ");
+
+    const runLocalSSTEngine = (toastMessage: string, syncState: "synced" | "pending") => {
+      const localData = generateOfflineATS(
+        taskToUse,
+        currentSnapshot.trabajadores,
+        typeToSend,
+        heightToSend,
+        detailToSend,
+        {
+          lugar: currentSnapshot.lugar || "",
+          vigenciaPermiso,
+          observaciones: currentSnapshot.observaciones || "",
+        }
+      );
+      applyATSData(localData, toastMessage, syncState);
+    };
+
+    // 1. Si no hay conexión o la app corre en alojamiento estático (ej. GitHub Pages sin servidor API)
+    if (!navigator.onLine || isLikelyStaticHost()) {
       try {
-        const offlineData = generateOfflineATS(
-          taskToUse,
-          formData.trabajadores,
-          typeToSend,
-          heightToSend,
-          detailToSend
-        );
-        applyATSData(
-          offlineData,
-          "¡Modo Sin Conexión activo! ATS generado con Motor SST Normativo (Res. 4272/2021) y guardado en IndexedDB.",
-          "pending"
-        );
+        const reasonMsg = !navigator.onLine
+          ? "¡Modo Sin Conexión! Matriz ATS de 10 pasos generada con Motor Técnico SST colombiano y guardada."
+          : "¡Matriz ATS de 10 pasos generada con Motor Técnico SST colombiano y guardada!";
+        runLocalSSTEngine(reasonMsg, !navigator.onLine ? "pending" : "synced");
       } catch (e) {
-        console.error("Error generating offline ATS:", e);
-        showToast("Error al generar ATS sin conexión.");
+        console.error("Error generating local SST ATS:", e);
+        showToast("Error al generar el ATS local.");
       } finally {
         setIsGeneratingAI(false);
       }
       return;
     }
 
-    // 2. Con conexión: enviar descripción + datos complementarios del formulario al especialista SST con IA
+    // 2. Con servidor backend: enviar descripción + datos complementarios del formulario al especialista SST con IA
     try {
-      const currentSnapshot = latestStateRef.current.formData;
-      const vigenciaPermiso = [
-        currentSnapshot.permisoValidoDesdeFecha
-          ? `Desde ${currentSnapshot.permisoValidoDesdeFecha} ${currentSnapshot.permisoValidoDesdeHora || ""}`.trim()
-          : "",
-        currentSnapshot.permisoValidoHastaFecha
-          ? `Hasta ${currentSnapshot.permisoValidoHastaFecha} ${currentSnapshot.permisoValidoHastaHora || ""}`.trim()
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" — ");
-
-      const response = await fetch("/api/generate-ats", {
+      const response = await fetch(resolveApiUrl("/api/generate-ats"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -905,6 +914,15 @@ function ATSAppContent() {
           personal: currentSnapshot.trabajadores,
         }),
       });
+
+      // HTTP 405 / 404 indica alojamiento estático (ej. GitHub Pages / PWA en caché) sin ruta POST /api/generate-ats
+      if (response.status === 405 || response.status === 404) {
+        runLocalSSTEngine(
+          "¡Matriz ATS de 10 pasos generada con Motor Técnico SST colombiano y guardada!",
+          "synced"
+        );
+        return;
+      }
 
       const data = await response.json().catch(() => ({}));
 
@@ -922,24 +940,15 @@ function ATSAppContent() {
         missingCount > 0
           ? ` Se detectaron ${missingCount} punto(s) por aclarar en el formulario.`
           : "";
-      const label = `¡ATS técnico SST generado específicamente para la actividad y guardado!${missingSuffix}`;
+      const label = `¡ATS técnico SST de 10 pasos generado específicamente para la actividad y guardado!${missingSuffix}`;
 
       applyATSData(data, label, "synced");
     } catch (error) {
       console.warn("Fallo de red al conectar con /api/generate-ats:", error);
-      // Solo activar motor offline si realmente se perdió la conectividad de red
       if (!navigator.onLine) {
         try {
-          const fallbackData = generateOfflineATS(
-            taskToUse,
-            formData.trabajadores,
-            typeToSend,
-            heightToSend,
-            detailToSend
-          );
-          applyATSData(
-            fallbackData,
-            "¡Sin conexión! ATS generado con respaldo SST local y guardado en IndexedDB.",
+          runLocalSSTEngine(
+            "¡Sin conexión! Matriz ATS de 10 pasos generada con Motor Técnico SST local y guardada.",
             "pending"
           );
         } catch (fallbackErr) {
